@@ -981,7 +981,7 @@
       date: first ? first.date : (preset.date || todayISO()),
       accountId: first ? first.accountId : (preset.accountId && account(preset.accountId) ? preset.accountId
         : S.lastAccount[type0] && account(S.lastAccount[type0])?.active ? S.lastAccount[type0] : activeAccs[0].id),
-      toAccountId: first ? (first.toAccountId || '') : '',
+      toAccountId: first ? (first.toAccountId || '') : (preset.toAccountId || ''),
       amount: group ? round2(group.reduce((a, t) => a + t.amount, 0)) : (first ? first.amount : (preset.amount || '')),
       toAmount: first && first.type === 'transferencia' ? first.toAmount : '',
       rate: first && first.type !== 'transferencia' ? first.rate : null,
@@ -2276,7 +2276,9 @@
     const tx = paidTx(d);
     const date = st0 === 'pagado' ? d.dueDate : effectiveDate(d);
     const [, , dd] = date.split('-');
-    const sub = [c ? (x ? `${c.name} › ${x.name}` : c.name) : null, accName(d.accountId)].filter(Boolean).join(', ');
+    const sub = d.kind === 'transferencia'
+      ? `Transferencia: ${accName(d.accountId)} → ${accName(d.toAccountId)}`
+      : [c ? (x ? `${c.name} › ${x.name}` : c.name) : null, accName(d.accountId)].filter(Boolean).join(', ');
     const right = st0 === 'pagado'
       ? `<div class="num">${money(tx.amount, tx.currency)}</div><div class="sub">pagado el ${esc(dateShort(tx.date))}</div>`
       : `<div class="num ${st0 === 'vencido' ? 'neg' : ''}">${money(amountNow(d), dueCurrency(d))}</div><button class="btn small primary" data-action="pay-due" data-id="${esc(d.id)}">Pagar</button>`;
@@ -2366,8 +2368,10 @@
     const s = st();
     const src = due || prefill;
     const d = {
+      kind: src.kind === 'transferencia' ? 'transferencia' : 'egreso',
       categoryId: src.categoryId || '', subcategoryId: src.subcategoryId || '',
       accountId: src.accountId || (s.accounts.find((a) => a.active) || {}).id || '',
+      toAccountId: src.toAccountId || '',
     };
     const tx = due ? paidTx(due) : null;
     const accOpts = s.accounts.filter((a) => a.active || a.id === d.accountId)
@@ -2390,7 +2394,11 @@
     const body = openModal(due ? 'Editar vencimiento' : (det ? `Factura: ${prefill.fileName || ''}` : 'Nuevo vencimiento'), `
       <form id="duf" novalidate>
         ${detHtml}
-        <label class="field"><span>Concepto</span><input id="u-title" maxlength="80" value="${esc(src.title || '')}" placeholder="Ej.: ARBA Inmobiliario, Edenor" autocomplete="off"></label>
+        <div class="seg" id="u-kind" role="group" aria-label="Tipo de vencimiento">
+          <button type="button" data-kind="egreso">Gasto</button>
+          <button type="button" data-kind="transferencia">Transferencia</button>
+        </div>
+        <label class="field"><span>Concepto</span><input id="u-title" maxlength="80" value="${esc(src.title || '')}" placeholder="Ej.: ARBA Inmobiliario, Edenor, Pago Visa" autocomplete="off"></label>
         <div class="row">
           <label class="field"><span>Vencimiento</span><input id="u-date" type="date" value="${esc(src.dueDate || '')}"></label>
           <label class="field"><span>Importe</span><input id="u-amount" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${esc(numForInput(src.amount))}"></label>
@@ -2400,7 +2408,9 @@
           <label class="field"><span>Importe al 2.º vencimiento</span><input id="u-amount2" inputmode="decimal" autocomplete="off" value="${esc(numForInput(src.secondAmount))}"></label>
         </div>
         <label class="field"><span>Se paga desde</span><select id="u-acc">${accOpts}</select></label>
-        <div class="row">
+        <label class="field" id="u-to-w"><span>Hacia la cuenta</span><select id="u-to"></select></label>
+        <p class="hint" id="u-to-hint">Por ejemplo, el pago de la tarjeta: desde tu cuenta bancaria hacia la tarjeta de crédito. Una transferencia no cuenta como gasto.</p>
+        <div class="row" id="u-cat-w">
           <label class="field"><span>Categoría del gasto</span><select id="u-cat">${catOpts()}</select></label>
           <label class="field" id="u-sub-w"><span>Subcategoría</span><select id="u-sub"></select></label>
         </div>
@@ -2421,6 +2431,22 @@
     const el = (i) => $('#' + i, body);
     const syncSub = () => { const so = subOpts(); el('u-sub').innerHTML = so.html; el('u-sub-w').hidden = !so.n; };
     syncSub();
+    const syncTo = () => {
+      const from = el('u-acc').value;
+      if (d.toAccountId === from) d.toAccountId = '';
+      el('u-to').innerHTML = '<option value="">Elegí la cuenta destino</option>' + s.accounts.filter((a) => (a.active || a.id === d.toAccountId) && a.id !== from)
+        .map((a) => `<option value="${esc(a.id)}" ${a.id === d.toAccountId ? 'selected' : ''}>${esc(a.name)}${accCurrency(a) !== BASE ? ' (' + esc(accCurrency(a)) + ')' : ''}</option>`).join('');
+    };
+    const syncKind = () => {
+      const isT = d.kind === 'transferencia';
+      $$('#u-kind button', body).forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.kind === d.kind)));
+      el('u-to-w').hidden = !isT; el('u-to-hint').hidden = !isT; el('u-cat-w').hidden = isT;
+      if (isT) syncTo();
+    };
+    $$('#u-kind button', body).forEach((b) => b.addEventListener('click', () => { d.kind = b.dataset.kind; syncKind(); }));
+    el('u-acc').addEventListener('change', () => { if (d.kind === 'transferencia') syncTo(); });
+    el('u-to').addEventListener('change', (e) => { d.toAccountId = e.target.value; });
+    syncKind();
     el('u-cat').addEventListener('change', (e) => { d.categoryId = e.target.value; d.subcategoryId = ''; syncSub(); });
     el('u-sub').addEventListener('change', (e) => { d.subcategoryId = e.target.value; });
     $$('.chip.pick', body).forEach((b) => b.addEventListener('click', () => {
@@ -2454,14 +2480,21 @@
       const a2raw = el('u-amount2').value.trim();
       const secondAmount = a2raw ? parseAmount(a2raw) : null;
       if (a2raw && !(secondAmount > 0)) return err('El importe al 2.º vencimiento no es válido.');
-      if (!d.categoryId) return err('Elegí la categoría a la que se va a imputar el pago.');
-      const c = expCat(d.categoryId);
-      if (c && c.subs.some((x) => x.active) && !d.subcategoryId) return err('Elegí la subcategoría.');
       const accountId = el('u-acc').value;
       if (!account(accountId)) return err('Elegí la cuenta desde la que vas a pagar.');
+      const isT = d.kind === 'transferencia';
+      if (isT) {
+        if (!account(d.toAccountId)) return err('Elegí la cuenta destino de la transferencia.');
+        if (d.toAccountId === accountId) return err('La cuenta destino tiene que ser distinta.');
+      } else {
+        if (!d.categoryId) return err('Elegí la categoría a la que se va a imputar el pago.');
+        const c = expCat(d.categoryId);
+        if (c && c.subs.some((x) => x.active) && !d.subcategoryId) return err('Elegí la subcategoría.');
+      }
       const data = {
-        title, dueDate, amount: round2(amount), secondDueDate, secondAmount: secondAmount ? round2(secondAmount) : null,
-        accountId, categoryId: d.categoryId, subcategoryId: d.subcategoryId || '', recurrence: el('u-rec').value,
+        kind: d.kind, title, dueDate, amount: round2(amount), secondDueDate, secondAmount: secondAmount ? round2(secondAmount) : null,
+        accountId, toAccountId: isT ? d.toAccountId : '',
+        categoryId: isT ? '' : d.categoryId, subcategoryId: isT ? '' : (d.subcategoryId || ''), recurrence: el('u-rec').value,
         reference: el('u-ref').value.trim(),
       };
       if (due) {
@@ -2472,7 +2505,7 @@
         const match = el('u-match').value.trim();
         if (match) {
           const r = s.importRules.find((x) => normText(x.match) === normText(match));
-          const rd = { match, title, categoryId: data.categoryId, subcategoryId: data.subcategoryId, accountId, recurrence: data.recurrence };
+          const rd = { match, title, kind: data.kind, toAccountId: data.toAccountId, categoryId: data.categoryId, subcategoryId: data.subcategoryId, accountId, recurrence: data.recurrence };
           if (r) Object.assign(r, rd); else s.importRules.push({ id: uid(), ...rd });
         }
       }
@@ -2484,9 +2517,11 @@
   }
 
   function payDue(due) {
+    const isT = due.kind === 'transferencia';
     openTxForm(null, {
-      type: 'egreso', title: `Pagar: ${due.title}`, accountId: due.accountId, amount: amountNow(due),
-      categoryId: due.categoryId, subcategoryId: due.subcategoryId, description: due.title, date: todayISO(),
+      type: isT ? 'transferencia' : 'egreso', title: `Pagar: ${due.title}`, accountId: due.accountId, amount: amountNow(due),
+      toAccountId: isT ? due.toAccountId : '',
+      categoryId: isT ? '' : due.categoryId, subcategoryId: isT ? '' : due.subcategoryId, description: due.title, date: todayISO(),
       onSaved: (txs) => {
         due.paidTxId = txs[0].id;
         if (due.recurrence && !due.nextId) {
@@ -2569,7 +2604,9 @@
     const c = expCat(r.categoryId), x = subOf(c, r.subcategoryId);
     const hint = document.createElement('p');
     hint.className = 'hint';
-    hint.textContent = `Categoría: ${c ? c.name + (x ? ' › ' + x.name : '') : 'sin definir'}. Para cambiarla, importá una factura de este emisor y guardala con la nueva categoría.`;
+    hint.textContent = r.kind === 'transferencia'
+      ? `Se agenda como transferencia hacia ${accName(r.toAccountId)}. Para cambiarlo, importá una factura de este emisor y guardala con los datos nuevos.`
+      : `Categoría: ${c ? c.name + (x ? ' › ' + x.name : '') : 'sin definir'}. Para cambiarla, importá una factura de este emisor y guardala con la nueva categoría.`;
     $('#sf').insertBefore(hint, $('#sf-err'));
   }
 
@@ -3498,6 +3535,7 @@
       title: sugTitle, dueDate: r.dueDate, amount: r.amount, secondDueDate: r.secondDueDate, secondAmount: r.secondAmount,
       reference: r.reference,
       accountId: rule ? rule.accountId : undefined,
+      kind: rule && rule.kind === 'transferencia' ? 'transferencia' : 'egreso', toAccountId: rule ? rule.toAccountId || '' : '',
       categoryId: rule ? rule.categoryId : guessCat.categoryId, subcategoryId: rule ? rule.subcategoryId : guessCat.subcategoryId,
       recurrence: rule ? rule.recurrence : '',
       fileName: file.name,
